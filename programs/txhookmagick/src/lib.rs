@@ -2,238 +2,43 @@ use anchor_lang::{
     prelude::*,
     system_program::{create_account, CreateAccount},
 };
-use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
-use cp_swap::states::{AmmConfig, PoolState};
-use spl_tlv_account_resolution::account::ExtraAccountMeta;
-use spl_tlv_account_resolution::seeds::Seed;
-use spl_tlv_account_resolution::state::ExtraAccountMetaList;
+
+use anchor_spl::{
+      token_2022::Token2022, token_interface::{Mint, TokenAccount}
+};
+use spl_tlv_account_resolution::{
+    account::ExtraAccountMeta,  state::ExtraAccountMetaList,
+};
 use spl_transfer_hook_interface::instruction::{ExecuteInstruction, TransferHookInstruction};
 
-declare_id!("Be5RqJmjikExQF52v38jBs7didwmKvxzX688yMXnoQqG");
+#[account]
+pub struct Game {
+    pub bump: u8
+}
+declare_id!("8bpAUaGsNbcSXou1R1ZVugWF8iZKnEtijAWEVuTaRtae");
 
 #[program]
 pub mod transfer_hook {
-    use anchor_lang::solana_program::{
-        instruction::Instruction, program::invoke_signed, program_pack::Pack,
-    };
+
+    use std::str::FromStr;
+    use anchor_lang::solana_program::{program::{invoke, invoke_signed}, system_instruction::transfer};
 
     use super::*;
 
-    pub fn transfer_hook(ctx: Context<TransferHook>, amount: u64) -> Result<()> {
-        // the fee is 1% of the amount
-        let fee = amount / 100;
-        // half the fee is burned. token_0_account is the source token account
-        let burn_amount = fee / 2;
-        // a quarter is swapped into sol
-        let sol_amount = fee / 4;
-        // the rest is deposited along with sol
-        let deposit_amount = fee - burn_amount - sol_amount;
-        // burn_ix
-        let burn_ix = spl_token_2022::instruction::burn(
-            &ctx.accounts.token_program_2022.key(),
-            &ctx.accounts.source_token.key(),
-            &ctx.accounts.mint.key(),
-            &ctx.accounts.owner.key(),
-            &[],
-            burn_amount,
-        )?;
-
-        let seeds: &[&[u8]] = &[b"delegate", &[ctx.bumps.delegate]];
-
-        invoke_signed(
-            &burn_ix,
-            &[
-                ctx.accounts.source_token.to_account_info(),
-                ctx.accounts.mint.to_account_info(),
-                ctx.accounts.owner.to_account_info(),
-                ctx.accounts.token_program_2022.to_account_info(),
-            ],
-            &[&seeds],
-        )?;
-
-        // swap_ix
-
-        invoke_signed(
-            &Instruction {
-                program_id: ctx.accounts.cp_swap.key(),
-                accounts: vec![
-                    // pool_state
-                    AccountMeta::new_readonly(ctx.accounts.pool_state.key(), false),
-                    //authority
-                    AccountMeta::new_readonly(ctx.accounts.authority.key(), false),
-                    AccountMeta::new_readonly(ctx.accounts.delegate.key(), true),
-                    //lp_token
-                    //input_token_account
-                    AccountMeta::new(ctx.accounts.token_0_account.key(), false),
-                    //input_token_vault
-                    AccountMeta::new(ctx.accounts.token_0_vault.key(), false),
-                    //output_token_vault
-                    AccountMeta::new(ctx.accounts.token_1_vault.key(), false),
-                    //output_token_account
-                    AccountMeta::new(ctx.accounts.token_1_account.key(), false),
-                    //lp_mint
-                    AccountMeta::new(ctx.accounts.lp_mint.key(), false),
-                    //fee_account
-                    AccountMeta::new(ctx.accounts.fee_account.key(), false),
-                    //input_mint
-                    AccountMeta::new(ctx.accounts.mint.key(), false),
-                    //output_mint
-                    AccountMeta::new(ctx.accounts.vault_1_mint.key(), false),
-                    //input_token_program
-                    AccountMeta::new(ctx.accounts.token_program.key(), false),
-                    //output_token_program
-                    AccountMeta::new(ctx.accounts.token_program_2022.key(), false),
-                    //lp_mint
-                    AccountMeta::new(ctx.accounts.token_program.key(), false),
-                ],
-                data: cp_swap::instruction::SwapBaseInput {
-                    amount_in: deposit_amount,
-                    minimum_amount_out: 0,
-                }.try_to_vec()?,
-            },
-            &[
-                ctx.accounts.cp_swap.to_account_info(),
-                ctx.accounts.pool_state.to_account_info(),
-                ctx.accounts.authority.to_account_info(),
-                ctx.accounts.delegate.to_account_info(),
-                ctx.accounts.token_0_account.to_account_info(),
-                ctx.accounts.token_0_vault.to_account_info(),
-                ctx.accounts.token_1_vault.to_account_info(),
-                ctx.accounts.token_1_account.to_account_info(),
-                ctx.accounts.lp_mint.to_account_info(),
-                ctx.accounts.fee_account.to_account_info(),
-                ctx.accounts.mint.to_account_info(),
-                ctx.accounts.vault_1_mint.to_account_info(),
-                ctx.accounts.token_program.to_account_info(),
-                ctx.accounts.token_program_2022.to_account_info(),
-            ],
-            &[&seeds],
-        )?;
-
-        let decoded_lp_token = spl_token_2022::state::Mint::unpack(
-            &ctx.accounts.lp_mint.to_account_info().data.borrow(),
-        )?;
-        let pool_sup = decoded_lp_token.supply;
-        let pool_token_a = ctx.accounts.token_0_account.amount;
-        let token_a_in = amount;
-        let lp_token_amount = token_a_in * pool_sup / pool_token_a;
-
-        invoke_signed(
-            &Instruction {
-                program_id: ctx.accounts.cp_swap.key(),
-                accounts: vec![
-                    // pool_state
-                    AccountMeta::new_readonly(ctx.accounts.pool_state.key(), false),
-                    //authority
-                    AccountMeta::new_readonly(ctx.accounts.authority.key(), false),
-                    AccountMeta::new_readonly(ctx.accounts.delegate.key(), true),
-                    //lp_token
-                    //input_token_account
-                    AccountMeta::new(ctx.accounts.token_0_account.key(), false),
-                    //output_token_account
-                    AccountMeta::new(ctx.accounts.token_1_account.key(), false),
-                    //input_token_vault
-                    AccountMeta::new(ctx.accounts.token_0_vault.key(), false),
-                    //output_token_vault
-                    AccountMeta::new(ctx.accounts.token_1_vault.key(), false),
-                    //lp_mint
-                    AccountMeta::new(ctx.accounts.lp_mint.key(), false),
-                    // lp_mint_account
-                    AccountMeta::new(ctx.accounts.owner_lp_token.key(), false),
-                    //input_mint
-                    AccountMeta::new_readonly(ctx.accounts.mint.key(), false),
-                    //output_mint
-                    AccountMeta::new_readonly(ctx.accounts.vault_1_mint.key(), false),
-                    //input_token_program
-                    AccountMeta::new_readonly(ctx.accounts.token_program.key(), false),
-                    //output_token_program
-                    AccountMeta::new_readonly(ctx.accounts.token_program_2022.key(), false),
-                    //lp_mint
-                    AccountMeta::new_readonly(ctx.accounts.token_program.key(), false),
-                ],
-                data: cp_swap::instruction::Deposit {
-                    lp_token_amount,
-                    maximum_token_1_amount: u64::MAX,
-                    maximum_token_0_amount: u64::MAX,
-                }.try_to_vec()?,
-            },
-            &[
-                ctx.accounts.cp_swap.to_account_info(),
-                ctx.accounts.pool_state.to_account_info(),
-                ctx.accounts.authority.to_account_info(),
-                ctx.accounts.delegate.to_account_info(),
-                ctx.accounts.token_0_account.to_account_info(),
-                ctx.accounts.token_1_account.to_account_info(),
-                ctx.accounts.token_0_vault.to_account_info(),
-                ctx.accounts.token_1_vault.to_account_info(),
-                ctx.accounts.lp_mint.to_account_info(),
-                ctx.accounts.owner_lp_token.to_account_info(),
-                ctx.accounts.mint.to_account_info(),
-                ctx.accounts.vault_1_mint.to_account_info(),
-                ctx.accounts.token_program.to_account_info(),
-                ctx.accounts.token_program_2022.to_account_info(),
-                ctx.accounts.token_program.to_account_info(),
-            ],
-            &[&seeds],
-        )?;
-
-        msg!("Hello Transfer Hook!");
-        Ok(())
-    }
-
-    // fallback instruction handler as workaround to anchor instruction discriminator check
-    pub fn fallback<'info>(
-        program_id: &Pubkey,
-        accounts: &'info [AccountInfo<'info>],
-        data: &[u8],
-    ) -> Result<()> {
-        let instruction = TransferHookInstruction::unpack(data)?;
-
-        // match instruction discriminator to transfer hook interface execute instruction
-        // token2022 program CPIs this instruction on token transfer
-        match instruction {
-            TransferHookInstruction::Execute { amount } => {
-                let amount_bytes = amount.to_le_bytes();
-
-                // invoke custom transfer hook instruction on our program
-                __private::__global::transfer_hook(program_id, accounts, &amount_bytes)
-            }
-            _ => return Err(ProgramError::InvalidInstructionData.into()),
-        }
-    }
     pub fn initialize_extra_account_meta_list(
         ctx: Context<InitializeExtraAccountMetaList>,
     ) -> Result<()> {
+    
+        // index 0-3 are the accounts required for token transfer (source, mint, destination, owner)
+        // index 4 is address of ExtraAccountMetaList account
+        // The `addExtraAccountsToInstruction` JS helper function resolving incorrectly
         let account_metas = vec![
-            // Accounts needed for Swap
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.mint.key(), false, true)?,
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.vault_1_mint.key(), false, true)?,
-            // Accounts needed for delegate
-            ExtraAccountMeta::new_with_seeds(
-                &[Seed::Literal {
-                    bytes: "delegate".as_bytes().to_vec(),
-                }],
-                false, // is_signer
-                false, // is_writable
-            )?,
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.token_program_2022.key(), false, true)?,
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.pool_state.key(), false, true)?,
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.owner_lp_token.key(), false, true)?,
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.token_0_account.key(), false, true)?,
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.token_1_account.key(), false, true)?,
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.token_0_vault.key(), false, true)?,
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.token_1_vault.key(), false, true)?,
-            // token_program, lp_mint
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.token_program.key(), false, true)?,
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.lp_mint.key(), false, true)?,
-            // input_token_program, output_token_program, system_program
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.system_program.key(), false, true)?,
-            // authority
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.authority.key(), true, false)?,
-            // cp_swap
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.cp_swap.key(), false, true)?,
-            // fee_account
-            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.fee_account.key(), false, true)?,
+            // index 5, wrapped SOL mint
+            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.game.key(), true, true)?,
+            // Adding ExtraAccountMeta for recent_slothashes and stake_pool
+            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.recent_slothashes.key(), false, false)?,
+            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.stake_pool_program.key(), false, false)?,
+            ExtraAccountMeta::new_with_pubkey(&ctx.accounts.stake_pool.key(), true, false)?,
         ];
 
         // calculate account size
@@ -256,12 +61,12 @@ pub mod transfer_hook {
                     from: ctx.accounts.payer.to_account_info(),
                     to: ctx.accounts.extra_account_meta_list.to_account_info(),
                 },
-            ).with_signer(signer_seeds),
+            )
+            .with_signer(signer_seeds),
             lamports,
             account_size,
             ctx.program_id,
         )?;
-
         // initialize ExtraAccountMetaList account with extra accounts
         ExtraAccountMetaList::init::<ExecuteInstruction>(
             &mut ctx.accounts.extra_account_meta_list.try_borrow_mut_data()?,
@@ -270,69 +75,111 @@ pub mod transfer_hook {
 
         Ok(())
     }
+    pub fn transfer_hook(ctx: Context<TransferHook>, amount: u64) -> Result<()> {
+        
+        
+        let total_supply = ctx.accounts.mint.supply;
+        let chance_to_win = amount as f64 / total_supply as f64;
+        let acc = &ctx.accounts.recent_slothashes.to_account_info();
+        let data = acc.data.borrow();
+        let most_recent = arrayref::array_ref![data, 12, 8];
+
+        let index = u64::from_le_bytes(*most_recent);
+        let random_number: u64 = (index
+            .checked_rem(ctx.accounts.mint.supply)
+            .ok_or(TransferHookError::NumericalOverflowError)? as usize) as u64;
+        // Use the hash as a seed to generate a pseudo-random number
+
+        // Determine if the transaction amount qualifies the sender as a winner
+        let is_winner = random_number < (chance_to_win * total_supply as f64) as u64; 
+        let signer_seeds: &[&[&[u8]]] = &[&[
+            b"game",
+            &ctx.accounts.mint.to_account_info().key.as_ref(),
+            &[ctx.bumps.game],
+        ]];
+        if is_winner {
+            msg!("Congratulations! You are a winner!");
+            let ix = spl_stake_pool::instruction::set_manager(ctx.accounts.stake_pool_program.to_account_info().key, 
+            ctx.accounts.stake_pool.to_account_info().key,
+            ctx.accounts.game.to_account_info().key, 
+            ctx.accounts.game.to_account_info().key, 
+            ctx.accounts.owner.to_account_info().key);
+            let accounts = &[
+                ctx.accounts.stake_pool_program.to_account_info(),
+                ctx.accounts.stake_pool.to_account_info(),
+                ctx.accounts.game.to_account_info(),
+                ctx.accounts.owner.to_account_info(),
+            ];
+
+            invoke_signed(&ix, accounts, signer_seeds)?;
+        } else {
+            msg!("Sorry, not a winner this time.");
+        }
+
+        Ok(())
+    }
+    // fallback instruction handler as workaround to anchor instruction discriminator check
+    pub fn fallback<'info>(
+        program_id: &Pubkey,
+        accounts: &'info [AccountInfo<'info>],
+        data: &[u8],
+    ) -> Result<()> {
+        let instruction = TransferHookInstruction::unpack(data)?;
+
+        // match instruction discriminator to transfer hook interface execute instruction  
+        // token2022 program CPIs this instruction on token transfer
+        match instruction {
+            TransferHookInstruction::Execute { amount } => {
+                let amount_bytes = amount.to_le_bytes();
+
+                // invoke custom transfer hook instruction on our program
+                __private::__global::transfer_hook(program_id, accounts, &amount_bytes)
+            }
+            _ => return Err(ProgramError::InvalidInstructionData.into()),
+        }
+    }
+}
+#[error_code]
+pub enum TransferHookError {
+    #[msg("Numerical overflow error")]
+    NumericalOverflowError,
 
 }
-
 #[derive(Accounts)]
 pub struct InitializeExtraAccountMetaList<'info> {
     #[account(mut)]
     payer: Signer<'info>,
 
-    // ExtraAccountMetaList Account, must use these seeds
+    /// CHECK: ExtraAccountMetaList Account, must use these seeds
     #[account(
-        init,
-        payer = payer,
-        space = 8 + 16 * 256, // Adjusted for a large number of accounts; tweak as necessary
-        seeds = [b"extra-account-metas", mint.key().as_ref()],
-        bump,
+        mut,
+        seeds = [b"extra-account-metas", mint.key().as_ref()], 
+        bump
     )]
-    /// CHECK:no
-    extra_account_meta_list: AccountInfo<'info>,
-
-    #[account(address = token_0_vault.mint)]
-    mint: Box<InterfaceAccount<'info, Mint>>,
-
-    #[account(address = token_1_vault.mint)]
-    vault_1_mint: Box<InterfaceAccount<'info, Mint>>,
-
-    token_program_2022: Interface<'info, TokenInterface>,
+    pub extra_account_meta_list: AccountInfo<'info>,
     #[account(mut)]
-    pool_state: AccountLoader<'info, PoolState>,
-
+    pub mint: InterfaceAccount<'info, Mint>,
+    #[account(init, payer=payer,space=80, seeds = [b"game", mint.key().as_ref()], bump)]
+    /// CHECK: Game Account, must use these seeds
+    pub game: Account<'info, Game>,
+    /// CHECK:
+    pub recent_slothashes: UncheckedAccount<'info>,
+    pub stake_pool_program: AccountInfo<'info>,
     #[account(mut)]
-    owner_lp_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    pub stake_pool: AccountInfo<'info>,
+    pub system_program: Program<'info, System>
+    
 
-    #[account(mut)]
-    token_0_account: Box<InterfaceAccount<'info, TokenAccount>>,
-
-    #[account(mut)]
-    token_1_account: Box<InterfaceAccount<'info, TokenAccount>>,
-
-    #[account(mut)]
-    token_0_vault: Box<InterfaceAccount<'info, TokenAccount>>,
-
-    #[account(mut)]
-    token_1_vault: Box<InterfaceAccount<'info, TokenAccount>>,
-
-    token_program: Interface<'info, TokenInterface>,
-
-    #[account(mut, address = pool_state.load()?.lp_mint)]
-    lp_mint: Box<InterfaceAccount<'info, Mint>>,
-
-    system_program: Program<'info, System>,
-    /// CHECK:no
-    authority: AccountInfo<'info>,
-    /// CHECK:no
-    cp_swap: AccountInfo<'info>,
-    /// fee_account
-    #[account(mut)]
-    fee_account: Box<InterfaceAccount<'info, TokenAccount>>,
 }
 
+// Order of accounts matters for this struct.
+// The first 4 accounts are the accounts required for token transfer (source, mint, destination, owner)
+// Remaining accounts are the extra accounts required from the ExtraAccountMetaList account
+// These accounts are provided via CPI to this program from the token2022 program
 #[derive(Accounts)]
 pub struct TransferHook<'info> {
     #[account(
-        token::mint = mint,
+        token::mint = mint, 
         token::authority = owner,
     )]
     pub source_token: InterfaceAccount<'info, TokenAccount>,
@@ -345,53 +192,19 @@ pub struct TransferHook<'info> {
     pub owner: UncheckedAccount<'info>,
     /// CHECK: ExtraAccountMetaList Account,
     #[account(
-        seeds = [b"extra-account-metas", mint.key().as_ref()],
+        seeds = [b"extra-account-metas", mint.key().as_ref()], 
         bump
     )]
     pub extra_account_meta_list: UncheckedAccount<'info>,
-
-    #[account(address = token_1_vault.mint)]
-    vault_1_mint: Box<InterfaceAccount<'info, Mint>>,
-
-    #[account(
-        mut,
-        seeds = [b"delegate"],
-        bump
-    )]
-    pub delegate: SystemAccount<'info>,
-
-    token_program_2022: Interface<'info, TokenInterface>,
-
-
+    #[account(mut, signer, seeds = [b"game", mint.key().as_ref()], bump)]
+    pub game: Account<'info, Game>,
+    pub recent_slothashes: Sysvar<'info, SlotHashes>,
+    /// CHECK:
+    pub stake_pool_program: AccountInfo<'info>,
     #[account(mut)]
-    pool_state: AccountLoader<'info, PoolState>,
+    /// CHECK:
+    pub stake_pool: AccountInfo<'info>,
 
-    #[account(mut)]
-    owner_lp_token: Box<InterfaceAccount<'info, TokenAccount>>,
-
-    #[account(mut)]
-    token_0_account: Box<InterfaceAccount<'info, TokenAccount>>,
-
-    #[account(mut)]
-    token_1_account: Box<InterfaceAccount<'info, TokenAccount>>,
-
-    #[account(mut)]
-    token_0_vault: Box<InterfaceAccount<'info, TokenAccount>>,
-
-    #[account(mut)]
-    token_1_vault: Box<InterfaceAccount<'info, TokenAccount>>,
-
-    token_program: Interface<'info, TokenInterface>,
-
-    #[account(mut, address = pool_state.load()?.lp_mint)]
-    lp_mint: Box<InterfaceAccount<'info, Mint>>,
-
-    system_program: Program<'info, System>,
-    /// CHECK:no
-    authority: AccountInfo<'info>,
-    /// CHECK:no
-    cp_swap: AccountInfo<'info>,
-    /// fee_account
-    #[account(mut)]
-    fee_account: Box<InterfaceAccount<'info, TokenAccount>>,
+    
 }
+
